@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>接水果</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;overflow:hidden;background:#1a1a2e;touch-action:none;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+canvas{display:block;margin:0 auto}
+#ui{position:fixed;top:0;left:0;width:100%;pointer-events:none;z-index:10;display:flex;justify-content:space-between;padding:12px 16px}
+#score{color:#fff;font-size:20px;font-weight:bold;text-shadow:0 2px 4px rgba(0,0,0,0.5);font-family:sans-serif}
+#timer{color:#ffd700;font-size:20px;font-weight:bold;text-shadow:0 2px 4px rgba(0,0,0,0.5)}
+#lives{position:fixed;top:44px;left:16px;color:#ff6b6b;font-size:14px;pointer-events:none;z-index:10;text-shadow:0 1px 2px rgba(0,0,0,0.5)}
+#msg{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);color:#fff;font-size:28px;font-weight:bold;pointer-events:none;z-index:15;text-align:center;text-shadow:0 2px 10px rgba(255,0,0,0.8);opacity:0;transition:opacity 0.1s}
+#overlay{position:fixed;top:0;left:0;width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:auto;z-index:20;background:rgba(0,0,0,0.85)}
+.btn{padding:14px 40px;font-size:18px;font-weight:bold;border:none;border-radius:30px;cursor:pointer;background:linear-gradient(135deg,#f093fb,#f5576c);color:#fff;margin:8px;pointer-events:auto;box-shadow:0 4px 15px rgba(240,147,251,0.4);transition:transform 0.15s}
+.btn:active{transform:scale(0.95)}
+h1{color:#fff;font-size:28px;margin-bottom:6px;text-shadow:0 2px 8px rgba(0,0,0,0.5)}
+.sub{color:#ccc;font-size:14px;margin-bottom:20px}
+.prize{color:#ffd700;font-size:16px;font-weight:bold;margin-bottom:16px;animation:pulse 1.5s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:0.5}}
+.author{color:#888;font-size:12px;position:fixed;bottom:10px;width:100%;text-align:center;z-index:5}
+</style>
+</head>
+<body>
+
+<canvas id="c"></canvas>
+<div id="ui"><div id="score">分数: 0</div><div id="timer">00:00</div></div>
+<div id="lives">❤️❤️❤️</div>
+<div id="msg"></div>
+<div id="overlay"><h1>🍎 接水果</h1><div class="prize">通关将获得治的100元现金转账</div><div class="sub">左右滑动接水果，躲开炸弹！满100分通关</div><button class="btn" id="startBtn">开始游戏</button></div>
+<div class="author">作者：治</div>
+
+<script>
+(function(){
+const C=document.getElementById('c'),ctx=C.getContext('2d');
+const scoreEl=document.getElementById('score'),livesEl=document.getElementById('lives');
+const timerEl=document.getElementById('timer'),msgEl=document.getElementById('msg');
+const overlay=document.getElementById('overlay'),startBtn=document.getElementById('startBtn');
+
+const PASS_SCORE=100,MIN_TIME_SEC=60,MAX_ITEMS=30;
+let W,H,basketW,basketH,basketX,basketY,score,lives,items,frame,gameRunning,lastTime;
+let bossMode=false,bossTimer=0,shakeX=0,shakeY=0,startTime=0,elapsedSec=0;
+
+function formatTime(s){const m=Math.floor(s/60),sec=s%60;return String(m).padStart(2,'0')+':'+String(sec).padStart(2,'0')}
+
+function resize(){
+  W=window.innerWidth; H=window.innerHeight;
+  C.width=W; C.height=H;
+  C.style.width=W+'px'; C.style.height=H+'px';
+  const s=Math.min(W,420);
+  basketW=s*0.2; basketH=basketW*0.6;
+  basketY=H-basketH-30;
+  if(!gameRunning) basketX=W/2-basketW/2;
+}
+window.addEventListener('resize',resize);
+
+function rand(a,b){return Math.random()*(b-a)+a}
+
+const FRUIT_EMOJIS=['🍎','🍊','🍋','🍇','🍓','🍑','🍒','🥝','🫐','🍌'];
+const FRUIT_SIZES=[28,28,28,26,26,28,24,26,22,28];
+
+function spawnFruit(){
+  if(items.length>=MAX_ITEMS) return;
+  const idx=Math.floor(rand(0,FRUIT_EMOJIS.length));
+  const r=rand(14,20);
+  items.push({x:rand(r,W-r),y:-30,r,vy:rand(1.5,3),isBomb:Math.random()<0.12,
+    emoji:null,fruitIdx:idx,rotation:rand(-0.3,0.3),
+    swing:rand(0,Math.PI*2),swingSpeed:rand(0.02,0.05),swingAmp:rand(0.3,1.5)});
+}
+
+function spawnBomb(){
+  if(items.length>=MAX_ITEMS) return;
+  const r=rand(14,20);
+  items.push({x:rand(r,W-r),y:rand(-120,-20),r,vy:rand(3,5.5),isBomb:true,
+    emoji:null,fruitIdx:0,rotation:rand(-0.5,0.5),
+    swing:rand(0,Math.PI*2),swingSpeed:rand(0.05,0.12),swingAmp:rand(1,3)});
+}
+
+function showMsg(text,duration){
+  msgEl.textContent=text; msgEl.style.opacity='1';
+  clearTimeout(msgEl._t);
+  msgEl._t=setTimeout(()=>{msgEl.style.opacity='0'},duration||1200);
+}
+
+function triggerBossMode(){
+  bossMode=true; bossTimer=0;
+  items=items.filter(it=>it.isBomb||it.spark);
+  showMsg('⚠️ BOSS 模式启动！⚠️',2000);
+}
+
+function startGame(){
+  resize();
+  score=0; lives=3; items=[]; bossMode=false; bossTimer=0;
+  bossMode=false; startTime=performance.now(); elapsedSec=0;
+  scoreEl.textContent='分数: 0';
+  timerEl.textContent='00:00';
+  livesEl.textContent='❤️❤️❤️';
+  overlay.style.display='none';
+  msgEl.style.opacity='0';
+  gameRunning=true; lastTime=null; frame=0;
+  requestAnimationFrame(gameLoop);
+}
+
+startBtn.onclick=startGame;
+
+function endGame(msg){
+  gameRunning=false;
+  setTimeout(()=>{
+    overlay.style.display='flex';
+    overlay.innerHTML=`<h1>游戏结束</h1><div class="sub">最终得分: ${score} &nbsp;|&nbsp; 用时 ${formatTime(elapsedSec)}</div>
+    <div class="sub" style="color:#ff6b6b">${msg}</div>
+    <button class="btn" id="restartBtn">再来一局</button>`;
+    document.getElementById('restartBtn').onclick=startGame;
+  },300);
+}
+
+function gameLoop(ts){
+  if(!gameRunning) return;
+  if(!lastTime) lastTime=ts;
+  const dt=Math.min((ts-lastTime)/16.67,3);
+  lastTime=ts;
+  frame++;
+
+  elapsedSec=Math.floor((ts-startTime)/1000);
+  timerEl.textContent=formatTime(elapsedSec);
+
+  const canBoss=elapsedSec>=MIN_TIME_SEC&&score>=PASS_SCORE-5;
+
+  if(bossMode){
+    bossTimer++;
+    if(bossTimer%5===0) spawnBomb();
+    shakeX=rand(-2,2); shakeY=rand(-1,1);
+  }else{
+    const interval=Math.max(6,32-Math.floor(score/12));
+    if(frame%interval===0) spawnFruit();
+    if(canBoss) triggerBossMode();
+  }
+
+  ctx.save();
+  ctx.translate(shakeX,shakeY);
+
+  ctx.fillStyle=bossMode?'#1a0000':'#1a1a2e';
+  ctx.fillRect(-10,-10,W+20,H+20);
+
+  for(let i=items.length-1;i>=0;i--){
+    const it=items[i];
+    it.y+=it.vy*dt;
+    it.swing+=it.swingSpeed*dt;
+    it.x+=Math.sin(it.swing)*it.swingAmp*dt;
+
+    if(it.spark){it.life--;it.y+=it.vy;if(it.life<=0){items.splice(i,1);}continue;}
+
+    if(it.isBomb){
+      const sz=bossMode?26:22;
+      ctx.save(); ctx.translate(it.x,it.y);
+      ctx.font=`${sz}px sans-serif`; ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillText('💣',0,0); ctx.restore();
+    }else{
+      ctx.save(); ctx.translate(it.x,it.y); ctx.rotate(it.rotation);
+      ctx.font=`${FRUIT_SIZES[it.fruitIdx]}px sans-serif`; ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillText(FRUIT_EMOJIS[it.fruitIdx],0,0); ctx.restore();
+    }
+
+    if(it.y+it.r>=basketY&&it.y-it.r<=basketY+basketH&&it.x+it.r>=basketX&&it.x-it.r<=basketX+basketW){
+      if(it.isBomb){
+        lives--;
+        if(bossMode){score=Math.max(0,score-15);scoreEl.textContent='分数: '+score;}
+        livesEl.textContent='❤️'.repeat(Math.max(0,lives));
+        showMsg(bossMode?'💥 -15 分！':'💣 扣一条命',800);
+        if(lives<=0){endGame('100元现金？治说这是个玩笑 😂');items.splice(i,1);continue;}
+      }else{
+        score++; scoreEl.textContent='分数: '+score;
+      }
+      items.splice(i,1);
+      continue;
+    }
+    if(it.y>H+80) items.splice(i,1);
+  }
+
+  ctx.fillStyle=bossMode?'#ff4444':'#f093fb';
+  ctx.shadowColor=bossMode?'rgba(255,68,68,0.6)':'rgba(240,147,251,0.5)';
+  ctx.shadowBlur=8;
+  ctx.beginPath();
+  const bx=basketX,by=basketY,bw=basketW,bh=basketH;
+  ctx.moveTo(bx+bw*0.1,by+bh);ctx.lineTo(bx+bw*0.05,by+bh*0.15);
+  ctx.quadraticCurveTo(bx,by-bh*0.05,bx+bw*0.3,by-bh*0.05);
+  ctx.lineTo(bx+bw*0.7,by-bh*0.05);
+  ctx.quadraticCurveTo(bx+bw,by-bh*0.05,bx+bw*0.95,by+bh*0.15);
+  ctx.lineTo(bx+bw*0.9,by+bh);ctx.closePath();
+  ctx.fill();
+  ctx.shadowBlur=0;
+  ctx.restore();
+
+  if(bossMode&&score<=0){endGame('治说：想拿100块？再练练吧 😏');}
+  requestAnimationFrame(gameLoop);
+}
+
+function moveTo(x){
+  if(!gameRunning) return;
+  basketX=x-basketW/2;
+  basketX=Math.max(0,Math.min(W-basketW,basketX));
+}
+
+C.addEventListener('touchmove',e=>{e.preventDefault();moveTo(e.touches[0].clientX)},{passive:false});
+C.addEventListener('touchstart',e=>{e.preventDefault();moveTo(e.touches[0].clientX)},{passive:false});
+C.addEventListener('mousemove',e=>moveTo(e.clientX));
+C.addEventListener('mousedown',e=>moveTo(e.clientX));
+document.addEventListener('touchmove',e=>{if(e.target===C||e.target===document.body)e.preventDefault()},{passive:false});
+
+resize();
+})();
+</script>
+</body>
+</html>
